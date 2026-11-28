@@ -24,6 +24,13 @@ function clampSignedPwm(value: number): number {
 }
 
 /**
+ * Differential capability probe pacing. Three reads ~90 ms apart cover a
+ * single 18 Hz control tick plus serial latency without stalling the loop.
+ */
+const PROBE_ATTEMPTS = 3;
+const PROBE_WAIT_MS = 90;
+
+/**
  * Sole production writer of motor serial commands.
  * Subscribes to MotorArbiter and applies the winning DriveCommand.
  */
@@ -274,18 +281,39 @@ class RobotControllerImpl {
     }
     this.differentialProbePending = true;
     try {
-      await new Promise<void>((r) => setTimeout(r, 180));
-      const response = await UsbSerialService.read();
-      const text = (response || '').trim();
-      if (text.includes('NAK:M') || !text.includes('ACK:M')) {
-        this.latchDifferentialFallback(
-          text.includes('NAK:M')
-            ? 'Firmware NAK:M — differential disabled; Follow using F/L/R/S'
-            : 'No ACK:M for M: command — differential disabled; Follow using F/L/R/S (flash companion_control.ino v2.1)'
-        );
-        // Re-apply as discrete so motors keep moving
-        this.applyDiscrete(this.diffToDiscrete(left, right));
+      // Differential is driven at ~18 Hz, so several M: frames are in flight by
+      // the time this resolves. A single read can miss our ACK entirely or
+      // pick up one belonging to a later frame. Poll a few times before
+      // treating silence as "firmware does not support M:" — latching the
+      // fallback on one ambiguous read would permanently drop differential
+      // drive on a rover that supports it fine.
+      let lastText = '';
+      for (let attempt = 0; attempt < PROBE_ATTEMPTS; attempt++) {
+        await new Promise<void>((r) => setTimeout(r, PROBE_WAIT_MS));
+        const response = await UsbSerialService.read();
+        const text = (response || '').trim();
+        if (text) {
+          lastText = text;
+        }
+        if (text.includes('NAK:M')) {
+          this.latchDifferentialFallback(
+            'Firmware NAK:M — differential disabled; Follow using F/L/R/S'
+          );
+          this.applyDiscrete(this.diffToDiscrete(left, right));
+          return;
+        }
+        if (text.includes('ACK:M')) {
+          return;
+        }
       }
+      if (lastText.includes('NAK:M')) {
+        return;
+      }
+      this.latchDifferentialFallback(
+        'No ACK:M for M: command — differential disabled; Follow using F/L/R/S (flash companion_control.ino v2.1)'
+      );
+      // Re-apply as discrete so motors keep moving
+      this.applyDiscrete(this.diffToDiscrete(left, right));
     } catch (e) {
       console.warn('[RobotController] differential probe failed', e);
     } finally {
