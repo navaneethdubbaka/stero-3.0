@@ -1,6 +1,7 @@
 import {
   computeFollowCommand,
   computeFollowDiff,
+  isMotionSafe,
   slewPwm,
 } from '../src/robot/NavigationEngine';
 import type { TrackingSnapshot } from '../src/vision/types';
@@ -179,5 +180,75 @@ describe('NavigationEngine.slewPwm', () => {
     expect(slewPwm(0, 180, 32)).toBe(32);
     expect(slewPwm(100, 90, 32)).toBe(90);
     expect(slewPwm(0, -100, 32)).toBe(-32);
+  });
+});
+
+describe('NavigationEngine motion safety gate', () => {
+  const now = 1_000_000;
+
+  it('drives normally on a fresh, confident sighting', () => {
+    const snap = base({
+      lastUpdatedAt: now,
+      distanceIntent: 'APPROACH',
+      distanceZone: 'FAR',
+      confidence: 0.9,
+    });
+    expect(computeFollowCommand(snap, { now })).toBe('F');
+  });
+
+  it('stops when the snapshot is stale even though the lock still holds', () => {
+    // The identity lock outlives visibility (LOCK_HOLD_MS=2000); driving on it
+    // means driving blind on an old offset.
+    const snap = base({
+      lastUpdatedAt: now - 1000, // inside LOCK_HOLD_MS, outside MOTION_STALE_MS
+      distanceIntent: 'APPROACH',
+      distanceZone: 'FAR',
+      confidence: 0.9,
+    });
+    expect(snap.targetLocked).toBe(true);
+    expect(computeFollowCommand(snap, { now })).toBe('S');
+    expect(computeFollowDiff(snap, tunables, { now })).toEqual({
+      left: 0,
+      right: 0,
+      mode: 'stop',
+    });
+  });
+
+  it('stops on low pose confidence', () => {
+    const snap = base({
+      lastUpdatedAt: now,
+      distanceIntent: 'APPROACH',
+      distanceZone: 'FAR',
+      confidence: 0.2,
+    });
+    expect(computeFollowCommand(snap, { now })).toBe('S');
+    expect(computeFollowDiff(snap, tunables, { now }).mode).toBe('stop');
+  });
+
+  it('stops when personFound clears but the lock has not yet', () => {
+    const snap = base({
+      lastUpdatedAt: now,
+      personFound: false,
+      targetLocked: true,
+      distanceIntent: 'APPROACH',
+      confidence: 1,
+    });
+    expect(computeFollowCommand(snap, { now })).toBe('S');
+  });
+
+  it('isMotionSafe rejects a missing timestamp', () => {
+    const snap = base({ lastUpdatedAt: 0 });
+    expect(isMotionSafe(snap, { now })).toBe(false);
+  });
+
+  it('honours a custom stale window', () => {
+    const snap = base({
+      lastUpdatedAt: now - 500,
+      distanceIntent: 'APPROACH',
+      distanceZone: 'FAR',
+      confidence: 0.9,
+    });
+    expect(computeFollowCommand(snap, { now, staleMs: 800 })).toBe('F');
+    expect(computeFollowCommand(snap, { now, staleMs: 200 })).toBe('S');
   });
 });

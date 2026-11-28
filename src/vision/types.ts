@@ -51,6 +51,19 @@ export type TrackingSnapshot = {
 /** HUD fade of missing landmarks. */
 export const LOST_TIMEOUT_MS = 800;
 
+/**
+ * Motion gate: after this long without a confident sighting, Follow must stop.
+ * Deliberately shorter than LOCK_HOLD_MS — the lock may persist so the same
+ * person is reacquired, but the rover must not drive on a stale offset.
+ */
+export const MOTION_STALE_MS = 300;
+
+/**
+ * Below this pose confidence a sighting is too weak to steer on
+ * (shoulders partially occluded, bad lighting, edge of frame).
+ */
+export const MIN_STEER_CONFIDENCE = 0.35;
+
 /** Identity lock: do not switch to another person during this occlusion. */
 export const LOCK_HOLD_MS = 2000;
 
