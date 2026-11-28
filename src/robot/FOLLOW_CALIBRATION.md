@@ -14,7 +14,8 @@ with `M:180,120` and `M:-120,120`.
 | `steerZone` | LEFT / CENTER / RIGHT from offset vs deadband |
 | `distanceIntent` | APPROACH / HOLD / TOO_CLOSE vs Settings `followDistance` |
 | `distanceZone` | Native CLOSE / MEDIUM / FAR (CLOSE blocks forward) |
-| `targetLocked` | Lost after ~800ms without person |
+| `targetLocked` | Identity lock, held ~2000ms without person (reacquire same ID) |
+| motion gate | Rover stops if last confident sighting >300ms old or confidence <0.35 |
 | `offset` | Continuous lateral error for curve / spin |
 
 Soft ranging constants: see [`src/vision/TRACKING_CALIBRATION.md`](../vision/TRACKING_CALIBRATION.md).

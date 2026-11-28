@@ -1,12 +1,49 @@
 import type { TrackingSnapshot } from '../vision/types';
+import { MIN_STEER_CONFIDENCE, MOTION_STALE_MS } from '../vision/types';
 import type { MovementDirection } from './types';
+
+export type MotionSafetyInput = {
+  now?: number;
+  staleMs?: number;
+  minConfidence?: number;
+};
+
+/**
+ * Whether the snapshot is recent and confident enough to steer from.
+ * `targetLocked` alone is NOT sufficient: the identity lock outlives
+ * visibility by design (LOCK_HOLD_MS), so a rover that drove while
+ * "locked" would drive blind on a stale offset.
+ */
+export function isMotionSafe(
+  snapshot: TrackingSnapshot,
+  opts: MotionSafetyInput = {}
+): boolean {
+  if (!snapshot.targetLocked || !snapshot.personFound) {
+    return false;
+  }
+  const now = opts.now ?? Date.now();
+  const staleMs = opts.staleMs ?? MOTION_STALE_MS;
+  const minConfidence = opts.minConfidence ?? MIN_STEER_CONFIDENCE;
+
+  const lastSeen = snapshot.lastUpdatedAt;
+  if (!lastSeen || now - lastSeen > staleMs) {
+    return false;
+  }
+  if (snapshot.confidence < minConfidence) {
+    return false;
+  }
+  return true;
+}
 
 /**
  * Pure mapping from tracking snapshot → discrete motor command (Protocol v1).
  * Deadband / followDistance are already baked into steerZone + distanceIntent.
  */
-export function computeFollowCommand(snapshot: TrackingSnapshot): MovementDirection {
-  if (!snapshot.targetLocked) {
+export function computeFollowCommand(
+  snapshot: TrackingSnapshot,
+  opts: MotionSafetyInput = {}
+): MovementDirection {
+  if (!isMotionSafe(snapshot, opts)) {
     return 'S';
   }
 
@@ -69,7 +106,8 @@ function clampSigned(value: number): number {
  */
 export function computeFollowDiff(
   snapshot: TrackingSnapshot,
-  tunables: FollowDiffTunables
+  tunables: FollowDiffTunables,
+  opts: MotionSafetyInput = {}
 ): FollowDiffCommand {
   const minPwm = Math.max(0, Math.min(255, tunables.followMinPwm));
   const maxPwm = Math.max(minPwm, Math.min(255, tunables.followMaxPwm));
@@ -78,7 +116,7 @@ export function computeFollowDiff(
     tunables.spinOffset ??
     Math.max(DEFAULT_SPIN_OFFSET, snapshot.deadband * 2.5);
 
-  if (!snapshot.targetLocked) {
+  if (!isMotionSafe(snapshot, opts)) {
     return { left: 0, right: 0, mode: 'stop' };
   }
 
