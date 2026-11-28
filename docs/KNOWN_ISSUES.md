@@ -5,7 +5,7 @@ Honest limitations for demos and external testers. Not a bug dump of every log l
 ## Hardware / autonomy (by design)
 
 - **No IMU, encoders, wheel odometry, force sensing, or SLAM** in this repo. The Arduino only drives motors; the phone never measures rover pose.
-- **Open-loop motors.** Follow and dance send discrete `F`/`B`/`L`/`R`/`S` (and PWM `V:`) with heartbeat. There is no closed-loop speed or heading correction.
+- **Open-loop motors.** Follow and dance send discrete `F`/`B`/`L`/`R`/`S` (and PWM `V:`) with heartbeat, or per-side `M:l,r` when differential drive is on (default). There is no closed-loop speed or heading correction.
 - **Follow distance is vision-relative** (pose / shoulder heuristics), not meter-accurate ranging.
 
 ## Vision AI
