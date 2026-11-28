@@ -7,9 +7,20 @@ int motorSpeed = 180; // Default startup speed
 unsigned long lastCommandTime = 0;
 const unsigned long SAFETY_TIMEOUT = 3000; // Stop if no serial command received for 3 seconds
 
-String inputBuffer = "";
 bool motorsStopped = true; // Track motor state to avoid hammering shift registers
 bool ledState = false;     // Track diagnostic LED state
+
+// Fixed RX buffer. A String that grew per byte fragmented the Uno's 2 KB of
+// RAM and could drop or corrupt commands mid-drive. Longest valid command is
+// "M:-255,-255" (11 bytes); the cap also bounds malformed input.
+const size_t RX_BUFFER_SIZE = 32;
+char rxBuffer[RX_BUFFER_SIZE];
+size_t rxLen = 0;
+unsigned long rxOverflows = 0;
+
+// True while motors are under per-side (M:l,r) control. Discrete commands
+// (F/B/L/R/S) and a full stop clear it.
+bool differentialActive = false;
 
 void setup() {
   Serial.begin(115200); // Baud rate upgraded to 115200 (matches working test_motors.ino)
@@ -25,20 +36,27 @@ void loop() {
   // Check for incoming serial data
   while (Serial.available() > 0) {
     char incomingChar = (char)Serial.read();
-    
+
     // Diagnostic: Toggle the built-in Pin 13 LED on every byte received
     ledState = !ledState;
     digitalWrite(13, ledState ? HIGH : LOW);
-    
+
     // Treat newline or carriage return as the end of a command
     if (incomingChar == '\n' || incomingChar == '\r') {
-      if (inputBuffer.length() > 0) {
-        processCommand(inputBuffer);
-        inputBuffer = ""; // Reset buffer
+      if (rxLen > 0) {
+        rxBuffer[rxLen] = '\0';
+        processCommand(String(rxBuffer));
+        rxLen = 0;                  // Reset buffer
         lastCommandTime = millis(); // Reset safety watchdog
       }
+    } else if (rxLen < RX_BUFFER_SIZE - 1) {
+      rxBuffer[rxLen++] = incomingChar;
     } else {
-      inputBuffer += incomingChar;
+      // Oversized line: drop it and resynchronise on the next newline rather
+      // than letting a malformed frame execute a partial command.
+      rxLen = 0;
+      rxOverflows++;
+      Serial.println("NAK:M");
     }
   }
 
@@ -82,6 +100,7 @@ void applyDifferentialSigned(int leftSpeed, int rightSpeed) {
     return;
   }
   motorsStopped = false;
+  differentialActive = true;
   applyMotorSigned(motorLeft, leftSpeed);
   applyMotorSigned(motorRight, rightSpeed);
 }
@@ -146,16 +165,22 @@ void processCommand(String command) {
     int newSpeed = valueStr.toInt();
     if (newSpeed >= 0 && newSpeed <= 255) {
       motorSpeed = newSpeed;
-      
-      // Update speeds dynamically if currently moving
-      motorLeft.setSpeed(motorSpeed);
-      motorRight.setSpeed(motorSpeed);
+
+      // Only re-apply the shared speed when we are running a discrete
+      // command. While differential drive owns the motors (M:l,r) the
+      // per-side PWM must not be overwritten, or changing speed mid-curve
+      // snaps both sides to equal speed and the rover lurches straight.
+      if (!differentialActive) {
+        motorLeft.setSpeed(motorSpeed);
+        motorRight.setSpeed(motorSpeed);
+      }
     }
   }
 }
 
 void moveForward() {
   motorsStopped = false;
+  differentialActive = false;
   motorLeft.setSpeed(motorSpeed);
   motorRight.setSpeed(motorSpeed);
 
@@ -165,6 +190,7 @@ void moveForward() {
 
 void moveBackward() {
   motorsStopped = false;
+  differentialActive = false;
   motorLeft.setSpeed(motorSpeed);
   motorRight.setSpeed(motorSpeed);
 
@@ -174,6 +200,7 @@ void moveBackward() {
 
 void rotateLeft() {
   motorsStopped = false;
+  differentialActive = false;
   motorLeft.setSpeed(motorSpeed);
   motorRight.setSpeed(motorSpeed);
 
@@ -183,6 +210,7 @@ void rotateLeft() {
 
 void rotateRight() {
   motorsStopped = false;
+  differentialActive = false;
   motorLeft.setSpeed(motorSpeed);
   motorRight.setSpeed(motorSpeed);
 
@@ -191,6 +219,7 @@ void rotateRight() {
 }
 
 void stopMotors() {
+  differentialActive = false;
   // Only write to the shift register if motors are not already stopped
   if (!motorsStopped) {
     motorLeft.run(RELEASE);
