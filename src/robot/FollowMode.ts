@@ -2,6 +2,7 @@ import { TrackingEngine } from '../vision/TrackingEngine';
 import { useTrackingStore } from '../store/useTrackingStore';
 import { useRobotStore } from '../store/useRobotStore';
 import { useFollowStore, FollowStatus } from '../store/useFollowStore';
+import { AppState } from 'react-native';
 import { useSettingsStore } from '../store/useSettingsStore';
 import { RobotController } from './RobotController';
 import {
@@ -25,6 +26,14 @@ const SLEW_STEP = 32;
 /** Search-on-lost rotate budget; then wait. */
 export const SEARCH_BUDGET_MS = 4000;
 
+/**
+ * A gap this large between control ticks means the loop was not running —
+ * the app was backgrounded, or the JS thread was blocked long enough that the
+ * Arduino's 3s watchdog is the only thing standing between the rover and a
+ * wall. Follow stops rather than resuming motion on a stale command.
+ */
+export const LOOP_STALL_MS = 500;
+
 export type FollowStartBlock = 'battery' | 'companion' | 'dispatch' | null;
 
 /**
@@ -38,6 +47,7 @@ class FollowModeImpl {
   private unsubTracking: (() => void) | null = null;
   private unsubConnected: (() => void) | null = null;
   private unsubEmergency: (() => void) | null = null;
+  private unsubAppState: { remove: () => void } | null = null;
   private rotateStartedAt: number | null = null;
   private antiSpinLatched = false;
   private lastCommand: MovementDirection = 'S';
@@ -46,6 +56,7 @@ class FollowModeImpl {
   private lastStartBlock: FollowStartBlock = null;
   private searchStartedAt: number | null = null;
   private searchDir: MovementDirection = 'L';
+  private lastTickAt = 0;
 
   isEnabled(): boolean {
     return this.enabled;
@@ -102,6 +113,7 @@ class FollowModeImpl {
     this.lastCommand = 'S';
     this.slewedLeft = 0;
     this.slewedRight = 0;
+    this.lastTickAt = Date.now();
 
     TrackingEngine.lockNearestCenter();
 
@@ -133,6 +145,18 @@ class FollowModeImpl {
       }
       prevConnected = state.isConnected;
     });
+
+    // Backgrounding the app suspends timers, but the Arduino keeps driving
+    // until its watchdog fires. Stop deliberately on the way out instead of
+    // relying on a tick that may never arrive.
+    if (typeof AppState !== 'undefined') {
+      this.unsubAppState = AppState.addEventListener('change', (next) => {
+        if (next !== 'active' && this.enabled) {
+          console.log(`[FollowMode] app ${next} — stopping follow`);
+          this.stop();
+        }
+      });
+    }
 
     this.mirrorStatus();
     this.tick();
@@ -186,10 +210,26 @@ class FollowModeImpl {
       this.unsubEmergency();
       this.unsubEmergency = null;
     }
+    if (this.unsubAppState) {
+      this.unsubAppState.remove();
+      this.unsubAppState = null;
+    }
   }
 
   private tick(): void {
     if (!this.enabled) {
+      return;
+    }
+
+    // Android throttles or suspends timers once the app is backgrounded, so
+    // this tick can fire very late. Track the gap: a long stall means the
+    // control loop was not running and the last command is now meaningless.
+    const now = Date.now();
+    const gap = now - this.lastTickAt;
+    this.lastTickAt = now;
+    if (gap > LOOP_STALL_MS) {
+      console.log(`[FollowMode] control loop stalled ${Math.round(gap)}ms — stopping`);
+      this.stop();
       return;
     }
 

@@ -1,4 +1,4 @@
-import { FollowMode, ANTI_SPIN_MS } from '../src/robot/FollowMode';
+import { FollowMode, ANTI_SPIN_MS, LOOP_STALL_MS } from '../src/robot/FollowMode';
 import { useTrackingStore } from '../src/store/useTrackingStore';
 import { useFollowStore } from '../src/store/useFollowStore';
 import { useSettingsStore } from '../src/store/useSettingsStore';
@@ -242,6 +242,24 @@ describe('FollowMode', () => {
     jest.setSystemTime(t0 + ANTI_SPIN_MS);
     jest.advanceTimersByTime(100);
     expect(RobotController.requestFollowDrive).toHaveBeenCalledWith('S');
+  });
+
+
+  it('stops instead of driving when the control loop stalls', () => {
+    // Backgrounded app / blocked JS thread: the next tick arrives far later
+    // than the 18 Hz cadence, so the last command is stale.
+    applySnap({ targetLocked: true, personFound: true, distanceIntent: 'APPROACH' });
+    const started = FollowMode.start();
+    expect(started).toBe(true);
+    expect(FollowMode.isEnabled()).toBe(true);
+    (RobotController.requestFollowDrive as jest.Mock).mockClear();
+
+    // Jump the clock past the stall window so the next tick sees the gap.
+    jest.setSystemTime(Date.now() + LOOP_STALL_MS + 500);
+    jest.advanceTimersByTime(1000 / 18 + 1);
+
+    expect(FollowMode.isEnabled()).toBe(false);
+    expect(RobotController.requestFollowDrive).toHaveBeenLastCalledWith('S');
   });
 
   it('searchOnLost off stops Follow when lock is lost', () => {
